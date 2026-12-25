@@ -1,0 +1,6 @@
+/data/
+/webhook-inbox
+/webhook-event-replay-inbox
+*.db
+*.db-shm
+*.db-wal
