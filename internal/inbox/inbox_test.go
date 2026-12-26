@@ -6,11 +6,13 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -288,5 +290,125 @@ func TestOnlyTemporaryFailuresAreRetried(t *testing.T) {
 		if n := pending(t, s); n != want {
 			t.Errorf("status %d: %d retries queued, want %d", status, n, want)
 		}
+	}
+}
+
+func getJSON(t *testing.T, url string, want int, v any) {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != want {
+		t.Fatalf("GET %s: got %d, want %d", url, resp.StatusCode, want)
+	}
+	if v != nil {
+		if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestListEvents(t *testing.T) {
+	e := setup(t)
+	if err := e.store.PutSource(t.Context(), "other", "http://example.invalid"); err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []string{"github", "other", "github", "github"} {
+		if _, err := e.store.SaveEvent(t.Context(), Event{SourceID: src, Header: http.Header{}, RawBody: []byte("abc")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for query, want := range map[string]struct {
+		ids  []int64
+		more bool
+	}{
+		"":                           {[]int64{4, 3, 2, 1}, false},
+		"?limit=2":                   {[]int64{4, 3}, true},
+		"?limit=2&before=3":          {[]int64{2, 1}, false},
+		"?source_id=github&before=4": {[]int64{3, 1}, false},
+		"?source_id=github&limit=2":  {[]int64{4, 3}, true},
+		"?source_id=missing":         {nil, false},
+	} {
+		var got struct {
+			Events  []EventSummary `json:"events"`
+			HasMore bool           `json:"has_more"`
+		}
+		getJSON(t, e.admin.URL+"/events"+query, 200, &got)
+		var ids []int64
+		for _, ev := range got.Events {
+			ids = append(ids, ev.ID)
+			if ev.BodySize != 3 {
+				t.Errorf("body_size = %d", ev.BodySize)
+			}
+		}
+		if !slices.Equal(ids, want.ids) || got.HasMore != want.more {
+			t.Errorf("%q: got %v more=%v, want %v", query, ids, got.HasMore, want)
+		}
+	}
+	for _, bad := range []string{"?limit=0", "?limit=201", "?before=x"} {
+		getJSON(t, e.admin.URL+"/events"+bad, 400, nil)
+	}
+	getJSON(t, e.ingest.URL+"/events", 404, nil) // not on the public port
+}
+
+func TestEventDetailAndRawBody(t *testing.T) {
+	s, j := retryStore(t)
+	finish(t, s, j, Result{Status: 503, ResponseBody: []byte("down\xff")}, time.Hour)
+	binary := []byte("<script>\xff\x00")
+	if _, err := s.SaveEvent(t.Context(), Event{SourceID: "x", Header: http.Header{"X-A": {"1", "2"}}, RawBody: binary}); err != nil {
+		t.Fatal(err)
+	}
+	admin := httptest.NewServer(NewServer(s, func() {}).Admin())
+	defer admin.Close()
+
+	var d EventDetail
+	getJSON(t, admin.URL+"/events/1", 200, &d)
+	if d.Status != "pending" || d.Trigger != "retry" || len(d.Attempts) != 2 {
+		t.Fatalf("detail = %+v", d)
+	}
+	if a := d.Attempts[1]; a.State != "failed" || *a.ResponseStatus != 503 || a.ResponseBody != "down\uFFFD" {
+		t.Errorf("first attempt = %+v", a)
+	}
+	if d.Body == nil || *d.Body != "a" {
+		t.Errorf("body = %v", d.Body)
+	}
+
+	d = EventDetail{}
+	getJSON(t, admin.URL+"/events/2", 200, &d)
+	if d.Body != nil || len(d.Headers["X-A"]) != 2 {
+		t.Errorf("binary event = %+v", d)
+	}
+	getJSON(t, admin.URL+"/events/99", 404, nil)
+
+	resp, err := http.Get(admin.URL + "/events/2/body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	if !bytes.Equal(got, binary) {
+		t.Errorf("raw body = %q", got)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/octet-stream" ||
+		!strings.HasPrefix(resp.Header.Get("Content-Disposition"), "attachment") {
+		t.Errorf("payload may be rendered inline: %q", ct)
+	}
+}
+
+func TestLongBodyPreviewKeepsWholeCharacters(t *testing.T) {
+	s, _ := retryStore(t)
+	body := []byte("a" + strings.Repeat("\u00e6", maxPreview)) // cut falls mid-character
+	id, err := s.SaveEvent(t.Context(), Event{SourceID: "x", Header: http.Header{}, RawBody: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Event(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.BodyTruncated || d.Body == nil || len(*d.Body) != maxPreview-1 {
+		t.Errorf("truncated=%v body nil=%v", d.BodyTruncated, d.Body == nil)
 	}
 }

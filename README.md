@@ -4,13 +4,13 @@ A self-hosted inbox that sits between a webhook sender and your backend. It
 stores every request byte for byte in SQLite, answers `200` once it is on disk,
 forwards it in the background, and lets you replay it later.
 
-**Status:** early v0.1 skeleton. Ingest, delivery and replay work. The read API,
-web UI and Docker image are not built yet.
+**Status:** early v0.1. Ingest, delivery, retries, replay and the web UI work.
+The Docker image is not built yet.
 
 ## Run
 
 ```sh
-go run .
+go run .    # then open http://localhost:8081
 
 # create a source
 curl -X PUT localhost:8081/sources/github \
@@ -24,23 +24,22 @@ curl -X POST localhost:8081/events/1/replay
 | Variable      | Default          | Purpose                                      |
 |---------------|------------------|----------------------------------------------|
 | `INGEST_ADDR` | `127.0.0.1:8080` | Receives webhooks. The only port to expose.  |
-| `ADMIN_ADDR`  | `127.0.0.1:8081` | Sources and replay. No authentication.       |
+| `ADMIN_ADDR`  | `127.0.0.1:8081` | Web UI and API. No authentication.           |
 | `DB_PATH`     | `data/inbox.db`  | SQLite file. Contains full webhook payloads. |
 | `RETRY_DELAYS`| `10s,1m,10m`     | Wait before each automatic retry. Empty disables retries. |
 
 ## API
 
-| Port   | Endpoint                    | Response                    | Status  |
-|--------|-----------------------------|-----------------------------|---------|
-| ingest | `POST /in/{source_id}`      | `200 {event_id}`            | done    |
-| admin  | `PUT /sources/{source_id}`  | `200` create or update      | done    |
-| admin  | `POST /events/{id}/replay`  | `202 {event_id, attempt_id}`| done    |
-| admin  | `GET /sources`              | list of sources             | planned |
-| admin  | `GET /events?source_id=&before=&limit=` | newest first, with status, no bodies | planned |
-| admin  | `GET /events/{id}`          | headers, body and attempts  | planned |
-| admin  | `GET /events/{id}/body`     | raw bytes                   | planned |
-| admin  | `GET /healthz`              | `200`                       | planned |
-| admin  | `GET /`                     | web UI                      | planned |
+| Port   | Endpoint                                | Response                              |
+|--------|-----------------------------------------|---------------------------------------|
+| ingest | `POST /in/{source_id}`                  | `200 {event_id}`                      |
+| admin  | `GET /`                                 | web UI                                |
+| admin  | `GET /sources`                          | `{sources}`                           |
+| admin  | `PUT /sources/{source_id}`              | create or update                      |
+| admin  | `GET /events?source_id=&before=&limit=` | `{events, has_more}`, newest first    |
+| admin  | `GET /events/{id}`                      | headers, body text, delivery attempts |
+| admin  | `GET /events/{id}/body`                 | exact bytes, as a download            |
+| admin  | `POST /events/{id}/replay`              | `202 {event_id, attempt_id}`          |
 
 ## Behaviour to know about
 

@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Webhook inbox</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<aside>
+  <header>
+    <h1>Webhook inbox</h1>
+    <select id="filter" aria-label="Filter by source"><option value="">All sources</option></select>
+  </header>
+  <p id="offline" role="status" hidden>Can’t reach the server. Trying again…</p>
+  <ul id="list"></ul>
+  <button id="more" hidden>Load older events</button>
+</aside>
+<main id="detail" tabindex="-1"></main>
+</body>
+</html>
