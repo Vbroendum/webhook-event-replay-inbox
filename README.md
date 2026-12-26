@@ -26,6 +26,7 @@ curl -X POST localhost:8081/events/1/replay
 | `INGEST_ADDR` | `127.0.0.1:8080` | Receives webhooks. The only port to expose.  |
 | `ADMIN_ADDR`  | `127.0.0.1:8081` | Sources and replay. No authentication.       |
 | `DB_PATH`     | `data/inbox.db`  | SQLite file. Contains full webhook payloads. |
+| `RETRY_DELAYS`| `10s,1m,10m`     | Wait before each automatic retry. Empty disables retries. |
 
 ## API
 
@@ -44,8 +45,12 @@ curl -X POST localhost:8081/events/1/replay
 ## Behaviour to know about
 
 - Delivery is at-least-once: a crash mid-delivery sends the event again.
-- There are no automatic retries. A non-2xx response, redirects included, marks
-  the attempt as failed.
+- A failed delivery is retried 3 times, after 10 seconds, 1 minute and 10
+  minutes. After that, replay it manually.
+- Only failures that may pass are retried: no response, `5xx`, `408` and `429`.
+  Other non-2xx responses, redirects included, fail at once.
+- A manual replay is sent once, without retries, and replaces a waiting retry.
+- Retries can arrive after newer events.
 - Replay uses the source's current target URL.
 - Stripe signatures include a timestamp, and Stripe's libraries reject those
   older than 5 minutes by default. Raise the tolerance in your development

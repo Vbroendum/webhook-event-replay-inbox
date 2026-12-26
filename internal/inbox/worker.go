@@ -17,18 +17,24 @@ const (
 	maxResponseBody = 64 << 10
 )
 
+// DefaultRetryDelays are the waits before each automatic retry: long enough in
+// total to outlast a restart or a deploy of the target.
+var DefaultRetryDelays = []time.Duration{10 * time.Second, time.Minute, 10 * time.Minute}
+
 // Worker delivers queued attempts one at a time, oldest first.
 type Worker struct {
-	store  *Store
-	client *http.Client
-	wake   chan struct{}
+	store       *Store
+	client      *http.Client
+	retryDelays []time.Duration
+	wake        chan struct{}
 }
 
-func NewWorker(store *Store) *Worker {
+func NewWorker(store *Store, retryDelays []time.Duration) *Worker {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DisableCompression = true // don't add an Accept-Encoding the sender never sent
 	return &Worker{
-		store: store,
+		store:       store,
+		retryDelays: retryDelays,
 		client: &http.Client{
 			Transport: t,
 			Timeout:   deliveryTimeout,
@@ -79,11 +85,11 @@ func (w *Worker) drain(ctx context.Context) {
 			return // interrupted by shutdown: stays in_progress, requeued at startup
 		}
 		// The delivery happened, so record it even if shutdown has begun.
-		if err := w.store.Finish(context.WithoutCancel(ctx), job.AttemptID, res); err != nil {
+		if err := w.store.Finish(context.WithoutCancel(ctx), job, res, w.retryDelays); err != nil {
 			slog.Error("save delivery result", "attempt", job.AttemptID, "err", err)
 			return
 		}
-		slog.Info("delivered", "attempt", job.AttemptID, "status", res.Status, "err", res.Err)
+		slog.Info("delivery finished", "event", job.EventID, "attempt", job.AttemptID, "trigger", job.Trigger, "status", res.Status, "err", res.Err)
 	}
 }
 

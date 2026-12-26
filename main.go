@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -28,6 +30,11 @@ func run() error {
 	adminAddr := cmp.Or(os.Getenv("ADMIN_ADDR"), "127.0.0.1:8081")
 	dbPath := cmp.Or(os.Getenv("DB_PATH"), "data/inbox.db")
 
+	retryDelays, err := parseRetryDelays()
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -43,7 +50,7 @@ func run() error {
 		return err
 	}
 
-	worker := inbox.NewWorker(store)
+	worker := inbox.NewWorker(store, retryDelays)
 	srv := inbox.NewServer(store, worker.Wake)
 	servers := []*http.Server{
 		{Addr: ingestAddr, Handler: srv.Ingest()},
@@ -76,4 +83,25 @@ func run() error {
 	}
 	wg.Wait()
 	return err
+}
+
+// parseRetryDelays reads RETRY_DELAYS, e.g. "10s,1m,10m". Set but empty means
+// no automatic retries.
+func parseRetryDelays() ([]time.Duration, error) {
+	v, ok := os.LookupEnv("RETRY_DELAYS")
+	if !ok {
+		return inbox.DefaultRetryDelays, nil
+	}
+	if v == "" {
+		return nil, nil
+	}
+	var out []time.Duration
+	for s := range strings.SplitSeq(v, ",") {
+		d, err := time.ParseDuration(strings.TrimSpace(s))
+		if err != nil || d < 0 {
+			return nil, fmt.Errorf("RETRY_DELAYS: invalid duration %q", s)
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }

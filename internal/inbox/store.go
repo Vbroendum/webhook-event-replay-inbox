@@ -32,6 +32,8 @@ type Event struct {
 // Job is a claimed delivery attempt with everything needed to send it.
 type Job struct {
 	AttemptID int64
+	EventID   int64
+	Trigger   string
 	TargetURL string
 	RawQuery  string
 	Header    http.Header
@@ -104,22 +106,38 @@ func (s *Store) SaveEvent(ctx context.Context, e Event) (int64, error) {
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO delivery_attempts (event_id, trigger, created_at) VALUES (?, 'ingest', ?)`, id, ts); err != nil {
+		`INSERT INTO delivery_attempts (event_id, trigger, created_at, available_at) VALUES (?, 'ingest', ?, ?)`, id, ts, ts); err != nil {
 		return 0, err
 	}
 	return id, tx.Commit()
 }
 
-// QueueReplay queues a new delivery of a stored event.
+// QueueReplay queues a new delivery of a stored event. It replaces any retry
+// still waiting, so a successful replay isn't followed by a duplicate.
 func (s *Store) QueueReplay(ctx context.Context, eventID int64) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM delivery_attempts
+		WHERE event_id = ? AND trigger = 'retry' AND state = 'pending'`, eventID); err != nil {
+		return 0, err
+	}
+	ts := now()
 	var id int64
-	err := s.db.QueryRowContext(ctx, `
-		INSERT INTO delivery_attempts (event_id, trigger, created_at)
-		SELECT id, 'replay', ? FROM events WHERE id = ? RETURNING id`, now(), eventID).Scan(&id)
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO delivery_attempts (event_id, trigger, created_at, available_at)
+		SELECT id, 'replay', ?, ? FROM events WHERE id = ? RETURNING id`, ts, ts, eventID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
 }
 
 // RequeueInterrupted puts attempts cut off by a crash or shutdown back in the
@@ -130,8 +148,8 @@ func (s *Store) RequeueInterrupted(ctx context.Context) error {
 	return err
 }
 
-// ClaimNext marks the oldest pending attempt in_progress and returns it, or
-// ErrNotFound if the queue is empty.
+// ClaimNext marks the oldest due attempt in_progress and returns it, or
+// ErrNotFound if nothing is due.
 func (s *Store) ClaimNext(ctx context.Context) (Job, error) {
 	var j Job
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -140,11 +158,13 @@ func (s *Store) ClaimNext(ctx context.Context) (Job, error) {
 	}
 	defer tx.Rollback()
 
-	var eventID int64
+	ts := now()
 	err = tx.QueryRowContext(ctx, `
 		UPDATE delivery_attempts SET state = 'in_progress', started_at = ?
-		WHERE id = (SELECT id FROM delivery_attempts WHERE state = 'pending' ORDER BY id LIMIT 1)
-		RETURNING id, event_id`, now()).Scan(&j.AttemptID, &eventID)
+		WHERE id = (SELECT id FROM delivery_attempts
+		            WHERE state = 'pending' AND available_at <= ?
+		            ORDER BY available_at, id LIMIT 1)
+		RETURNING id, event_id, trigger`, ts, ts).Scan(&j.AttemptID, &j.EventID, &j.Trigger)
 	if errors.Is(err, sql.ErrNoRows) {
 		return j, ErrNotFound
 	}
@@ -154,7 +174,7 @@ func (s *Store) ClaimNext(ctx context.Context) (Job, error) {
 	var headers string
 	err = tx.QueryRowContext(ctx, `
 		SELECT s.target_url, e.raw_query, e.headers, e.raw_body
-		FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ?`, eventID).
+		FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ?`, j.EventID).
 		Scan(&j.TargetURL, &j.RawQuery, &headers, &j.RawBody)
 	if err != nil {
 		return j, err
@@ -165,7 +185,9 @@ func (s *Store) ClaimNext(ctx context.Context) (Job, error) {
 	return j, tx.Commit()
 }
 
-func (s *Store) Finish(ctx context.Context, attemptID int64, r Result) error {
+// Finish records the result. If an automatic delivery failed in a way that may
+// pass, it also queues the next retry; len(retryDelays) is the retry limit.
+func (s *Store) Finish(ctx context.Context, j Job, r Result, retryDelays []time.Duration) error {
 	state := "failed"
 	if r.Err == nil && r.Status >= 200 && r.Status < 300 {
 		state = "succeeded"
@@ -174,13 +196,49 @@ func (s *Store) Finish(ctx context.Context, attemptID int64, r Result) error {
 	if r.Err != nil {
 		errText = sql.NullString{String: r.Err.Error(), Valid: true}
 	}
-	_, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	ts := now()
+	_, err = tx.ExecContext(ctx, `
 		UPDATE delivery_attempts
 		SET state = ?, finished_at = ?, target_url = ?, response_status = ?, response_body = ?, error = ?
 		WHERE id = ?`,
-		state, now(), r.TargetURL, sql.NullInt64{Int64: int64(r.Status), Valid: r.Status != 0},
-		r.ResponseBody, errText, attemptID)
-	return err
+		state, ts, r.TargetURL, sql.NullInt64{Int64: int64(r.Status), Valid: r.Status != 0},
+		r.ResponseBody, errText, j.AttemptID)
+	if err != nil {
+		return err
+	}
+
+	if state == "failed" && j.Trigger != "replay" && r.retryable() {
+		var done int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT count(*) FROM delivery_attempts WHERE event_id = ? AND trigger = 'retry'`,
+			j.EventID).Scan(&done); err != nil {
+			return err
+		}
+		if done < len(retryDelays) {
+			// Skipped if a replay was requested while this attempt was running.
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO delivery_attempts (event_id, trigger, created_at, available_at)
+				SELECT ?, 'retry', ?, ?
+				WHERE NOT EXISTS (SELECT 1 FROM delivery_attempts WHERE event_id = ? AND id > ?)`,
+				j.EventID, ts, ts+retryDelays[done].Milliseconds(), j.EventID, j.AttemptID); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// retryable reports whether a failure may be temporary. Other 3xx and 4xx
+// responses mean the target rejected the request and would do so again.
+func (r Result) retryable() bool {
+	return r.Err != nil || r.Status >= 500 ||
+		r.Status == http.StatusRequestTimeout || r.Status == http.StatusTooManyRequests
 }
 
 func now() int64 { return time.Now().UnixMilli() }

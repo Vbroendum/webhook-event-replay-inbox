@@ -25,10 +25,11 @@ CREATE INDEX IF NOT EXISTS events_by_source ON events(source_id, id DESC);
 CREATE TABLE IF NOT EXISTS delivery_attempts (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     event_id         INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
-    trigger          TEXT NOT NULL CHECK (trigger IN ('ingest', 'replay')),
+    trigger          TEXT NOT NULL CHECK (trigger IN ('ingest', 'retry', 'replay')),
     state            TEXT NOT NULL DEFAULT 'pending'
                      CHECK (state IN ('pending', 'in_progress', 'succeeded', 'failed')),
     created_at       INTEGER NOT NULL,
+    available_at     INTEGER NOT NULL,     -- not sent before this time
     started_at       INTEGER,
     finished_at      INTEGER,
     target_url       TEXT,                 -- the URL actually called
@@ -38,4 +39,4 @@ CREATE TABLE IF NOT EXISTS delivery_attempts (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS attempts_by_event ON delivery_attempts(event_id, id DESC);
-CREATE INDEX IF NOT EXISTS attempts_pending ON delivery_attempts(id) WHERE state = 'pending';
+CREATE INDEX IF NOT EXISTS attempts_pending ON delivery_attempts(available_at, id) WHERE state = 'pending';
