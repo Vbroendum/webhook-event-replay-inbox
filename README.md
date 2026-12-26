@@ -76,3 +76,7 @@ The Docker image listens on all container interfaces and stores its database in
 server simulated in the browser. It can be hosted anywhere and embedded in an
 iframe. Don't put a real instance online as a demo: it has no login, and anyone
 could make it send requests to any URL.
+
+## License
+
+[MIT](LICENSE)
