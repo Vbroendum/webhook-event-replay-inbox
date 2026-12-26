@@ -5,12 +5,17 @@ stores every request byte for byte in SQLite, answers `200` once it is on disk,
 forwards it in the background, and lets you replay it later.
 
 **Status:** early v0.1. Ingest, delivery, retries, replay and the web UI work.
-The Docker image is not built yet.
+There is no published image yet; build it from this repository.
 
 ## Run
 
 ```sh
-go run .    # then open http://localhost:8081
+docker compose up -d --build    # or, with Go installed: go run .
+```
+
+Open http://localhost:8081, then create a source and send it an event:
+
+```sh
 
 # create a source
 curl -X PUT localhost:8081/sources/github \
@@ -20,6 +25,16 @@ curl -X PUT localhost:8081/sources/github \
 curl localhost:8080/in/github -H 'Content-Type: application/json' -d '{"hello":"world"}'
 curl -X POST localhost:8081/events/1/replay
 ```
+
+**In Docker, `localhost` in a target URL is the container itself.** To reach a
+backend on your own machine, use `http://host.docker.internal:3000/webhooks`. On
+Linux that backend must listen on `0.0.0.0`, not only on `127.0.0.1`.
+
+Events are kept in the `inbox-data` volume. `docker compose down` keeps it;
+`docker compose down -v` deletes it.
+
+The Docker image listens on all container interfaces and stores its database in
+`/data`. The defaults below are for running the binary directly.
 
 | Variable      | Default          | Purpose                                      |
 |---------------|------------------|----------------------------------------------|

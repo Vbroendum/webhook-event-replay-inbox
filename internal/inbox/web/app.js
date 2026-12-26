@@ -148,7 +148,8 @@ function renderEmpty() {
   } else {
     content = [el("h2", {}, "Add your first source"),
       el("p", {}, "A source forwards the webhooks it receives to one target URL."),
-      el("pre", {}, `curl -X PUT ${location.origin}/sources/github \\\n  -d '{"target_url":"http://localhost:3000/webhooks"}'`)];
+      el("pre", {}, `curl -X PUT ${location.origin}/sources/github \\\n  -d '{"target_url":"http://localhost:3000/webhooks"}'`),
+      el("p", { className: "muted" }, "Running in Docker? Use host.docker.internal instead of localhost in the target URL.")];
   }
   $("detail").replaceChildren(el("div", { className: "empty" }, ...content));
 }

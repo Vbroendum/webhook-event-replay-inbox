@@ -1,0 +1,18 @@
+services:
+  inbox:
+    build: .
+    image: webhook-inbox
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080" # webhooks; drop "127.0.0.1:" to accept them from other machines
+      - "127.0.0.1:8081:8081" # web UI and API; no login, so keep it on 127.0.0.1
+    volumes:
+      - inbox-data:/data
+    environment:
+      RETRY_DELAYS: 10s,1m,10m
+    extra_hosts:
+      # Lets target URLs reach this machine as host.docker.internal on Linux too.
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  inbox-data:
