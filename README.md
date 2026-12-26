@@ -69,3 +69,10 @@ The Docker image listens on all container interfaces and stores its database in
 - Stripe signatures include a timestamp, and Stripe's libraries reject those
   older than 5 minutes by default. Raise the tolerance in your development
   environment to replay older events.
+
+## Demo
+
+`demo/build.sh` builds a static version of the UI in `demo/dist`, with the
+server simulated in the browser. It can be hosted anywhere and embedded in an
+iframe. Don't put a real instance online as a demo: it has no login, and anyone
+could make it send requests to any URL.
